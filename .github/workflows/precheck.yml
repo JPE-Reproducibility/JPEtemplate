@@ -64,8 +64,13 @@ jobs:
         run: |
           git config user.name "GitHub Actions Bot"
           git config user.email "actions@github.com"
+          # GitHub rejects any file > 100 MB (GH001) and .gitignore only filters
+          # by extension: keep every file > 95 MiB out of the commit via the
+          # clone-local .git/info/exclude. Same lines as JPE.large_file_guard_sh().
+          mkdir -p .git/info
+          find . -path ./.git -prune -o -type f -size +95M -print | sed 's|^\.||' | tee -a .git/info/exclude | sed 's|^|skipping large file: |'
           git add .
-          [ -s generated/force-add-files.txt ] && while IFS= read -r f; do git add -f -- "$f"; done < generated/force-add-files.txt
+          [ -s generated/force-add-files.txt ] && while IFS= read -r f; do [ -n "$(find "$f" -size +95M 2>/dev/null)" ] && continue; git add -f -- "$f"; done < generated/force-add-files.txt
           if git diff --staged --quiet; then
             echo "No changes to commit"
           else
@@ -79,7 +84,10 @@ jobs:
             pushed=0
             for wait in 0 30 60 120 240 480; do
               if [ "$wait" -gt 0 ]; then echo "push failed, retrying in ${wait}s"; sleep "$wait"; fi
-              if git push origin "$GITHUB_REF_NAME"; then pushed=1; break; fi
+              if out=$(git push origin "$GITHUB_REF_NAME" 2>&1); then echo "$out"; pushed=1; break; fi
+              echo "$out"
+              # GitHub refused the content itself (e.g. GH001 file > 100 MB): retrying cannot help
+              if echo "$out" | grep -q "pre-receive hook declined"; then break; fi
               # a rejected (non-fast-forward) push will not fix itself: rebase onto the remote first
               git pull --rebase origin "$GITHUB_REF_NAME" || git rebase --abort 2>/dev/null || true
             done
