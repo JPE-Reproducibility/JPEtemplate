@@ -70,7 +70,20 @@ jobs:
             echo "No changes to commit"
           else
             git commit -m "🚀 prechecks round $round"
-            git push origin $GITHUB_REF_NAME
+            # The runner's network drops out for minutes at a time
+            # ("Recv failure: Operation timed out"): retry with backoff
+            # instead of throwing away a whole precheck run. Abort a stalled
+            # transfer after 60s below 1 KB/s so a hung push fails fast.
+            git config http.lowSpeedLimit 1000
+            git config http.lowSpeedTime 60
+            pushed=0
+            for wait in 0 30 60 120 240 480; do
+              if [ "$wait" -gt 0 ]; then echo "push failed, retrying in ${wait}s"; sleep "$wait"; fi
+              if git push origin "$GITHUB_REF_NAME"; then pushed=1; break; fi
+              # a rejected (non-fast-forward) push will not fix itself: rebase onto the remote first
+              git pull --rebase origin "$GITHUB_REF_NAME" || git rebase --abort 2>/dev/null || true
+            done
+            [ "$pushed" = 1 ] || { echo "❌ push failed after retries"; exit 1; }
             echo "✓ Results pushed to $GITHUB_REF_NAME"
           fi
       
